@@ -86,7 +86,10 @@ def read_source(location: str) -> list[str]:
                     raise SourceError(f"{location}: larger than {MAX_SOURCE_BYTES // (1024 * 1024)} MiB")
         except requests.RequestException as e:
             raise SourceError(f"{location}: {e}") from e
-        text = content.decode(response.encoding or "utf-8", errors="strict") if content else ""
+        try:
+            text = content.decode(response.encoding or "utf-8", errors="strict") if content else ""
+        except UnicodeDecodeError as e:
+            raise SourceError(f"{location}: undecodable response body ({e})") from e
     else:
         try:
             with open(location, encoding="utf-8-sig") as f:
