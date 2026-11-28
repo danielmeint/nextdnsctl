@@ -142,7 +142,7 @@ def cli(ctx: click.Context, profile, file, json_output, verbose, quiet, timeout,
     Lists:           denylist / allowlist  (list, add, remove, import, export, clear)
     Diagnose:        why, logs
     Other edits:     rewrites, profile
-    Whole profiles:  pull → edit nextdns.yaml → plan → apply
+    Whole profiles:  pull → edit nextdns.yaml → plan → apply  (adopt: keep dashboard edits)
 
     Choose the profile with -p NAME or the NEXTDNS_PROFILE environment variable.
     """

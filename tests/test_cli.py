@@ -429,3 +429,97 @@ def test_entry_added_by_someone_else_during_a_quick_add_is_not_drift(runner, fak
     result = run(runner, "-p", "home", "denylist", "add", "a.com")
     assert result.exit_code == 0, result.output
     assert sorted(e["id"] for e in home["denylist"]) == ["a.com", "concurrent.com", "old.com"]
+
+
+@pytest.mark.usefixtures("keyed")
+class TestAdopt:
+    """Lists with 'adopt:' keep entries added in NextDNS and write them back to a file."""
+
+    @pytest.fixture
+    def file(self, tmp_path):
+        path = tmp_path / "nextdns.yaml"
+        path.write_text(
+            "version: 1\nprofiles:\n  Home:\n    denylist:\n      domains: [new.com]\n      adopt: inbox.txt\n"
+        )
+        return path
+
+    def denied(self, profile):
+        return sorted(e["id"] for e in profile["denylist"])
+
+    def state(self, tmp_path):
+        return json.loads((tmp_path / "nextdns.state.json").read_text())
+
+    def test_apply_keeps_entries_added_in_nextdns_and_records_the_file(self, runner, home, file, tmp_path):
+        result = run(runner, "-f", str(file), "apply", "--yes")
+        assert result.exit_code == 0, result.output
+        assert "added in NextDNS and is kept" in result.output
+        assert self.denied(home) == ["new.com", "old.com"]
+        assert self.state(tmp_path) == {"version": 1, "profiles": {"abc123": {"denylist": ["new.com"]}}}
+
+    def test_adopt_writes_them_to_the_file_then_nothing_is_left(self, runner, home, file, tmp_path):
+        result = run(runner, "-f", str(file), "adopt")
+        assert result.exit_code == 0, result.output
+        assert (tmp_path / "inbox.txt").read_text() == "old.com\n"
+        run(runner, "-f", str(file), "apply", "--yes")
+        assert self.state(tmp_path)["profiles"]["abc123"]["denylist"] == ["new.com", "old.com"]
+        result = run(runner, "-f", str(file), "plan")
+        assert result.exit_code == 0, result.output
+        assert "kept" not in result.output
+        assert "Nothing to adopt." in run(runner, "-f", str(file), "adopt").output
+
+    def test_adopt_appends_without_rewriting_the_file(self, runner, home, file, tmp_path):
+        (tmp_path / "inbox.txt").write_text("# found on the go\nnew.com")
+        run(runner, "-f", str(file), "adopt")
+        assert (tmp_path / "inbox.txt").read_text() == "# found on the go\nnew.com\nold.com\n"
+
+    def test_adopt_dry_run_writes_nothing(self, runner, home, file, tmp_path):
+        result = run(runner, "-f", str(file), "--dry-run", "adopt")
+        assert "Would add 1 entry" in result.output
+        assert not (tmp_path / "inbox.txt").exists()
+
+    def test_removing_an_applied_entry_from_the_file_removes_it(self, runner, home, file, tmp_path):
+        run(runner, "-f", str(file), "adopt")
+        run(runner, "-f", str(file), "apply", "--yes")
+        (tmp_path / "inbox.txt").write_text("")
+        result = run(runner, "-f", str(file), "apply", "--yes")
+        assert result.exit_code == 0, result.output
+        assert self.denied(home) == ["new.com"]
+        assert self.state(tmp_path)["profiles"]["abc123"]["denylist"] == ["new.com"]
+
+    def test_entry_removed_in_nextdns_but_in_the_file_comes_back(self, runner, home, file):
+        run(runner, "-f", str(file), "apply", "--yes")
+        home["denylist"] = [e for e in home["denylist"] if e["id"] != "new.com"]
+        run(runner, "-f", str(file), "apply", "--yes")
+        assert "new.com" in self.denied(home)
+
+    def test_dry_run_apply_records_nothing(self, runner, home, file, tmp_path):
+        run(runner, "-f", str(file), "--dry-run", "apply")
+        assert not (tmp_path / "nextdns.state.json").exists()
+
+    def test_lists_without_adopt_are_unchanged(self, runner, home, tmp_path):
+        file = tmp_path / "nextdns.yaml"
+        file.write_text("version: 1\nprofiles:\n  Home:\n    denylist: [new.com]\n")
+        run(runner, "-f", str(file), "apply", "--yes")
+        assert self.denied(home) == ["new.com"]
+        assert not (tmp_path / "nextdns.state.json").exists()
+
+    def test_invalid_state_file_is_an_error_naming_it(self, runner, home, file, tmp_path):
+        state = {"version": 1, "profiles": {"abc123": {"denylist": ["bad..com"]}}}
+        (tmp_path / "nextdns.state.json").write_text(json.dumps(state))
+        result = runner.invoke(cli, ["-f", str(file), "plan"])
+        assert result.exit_code == 1
+        assert "nextdns.state.json" in result.output
+
+    @pytest.mark.parametrize(
+        "body, message",
+        [
+            ("adopt: https://example.com/list.txt", "must be a file path"),
+            ("adopt: inbox.txt\n      sources: [inbox.txt]", "read as a source already"),
+        ],
+    )
+    def test_adopt_config_errors(self, runner, home, tmp_path, body, message):
+        file = tmp_path / "nextdns.yaml"
+        file.write_text(f"version: 1\nprofiles:\n  Home:\n    denylist:\n      {body}\n")
+        result = runner.invoke(cli, ["-f", str(file), "plan"])
+        assert result.exit_code == 1
+        assert message in result.output

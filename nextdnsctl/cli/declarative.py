@@ -8,6 +8,7 @@ from typing import Optional
 
 import click
 
+from .. import adopt as adopt_mod
 from .. import config as config_mod
 from .. import pull as pull_mod
 from ..executor import ApplyResult, Executor
@@ -51,7 +52,7 @@ def pull(state: State, profiles: tuple[str, ...], to_stdout: bool, force: bool) 
             existing = config_mod.load(state.file)
         except config_mod.ConfigError:
             existing = None
-        if existing and any(spec.sources for p in existing.profiles for spec in p.lists.values()):
+        if existing and any(spec.sources or spec.adopt for p in existing.profiles for spec in p.lists.values()):
             raise click.ClickException(
                 f"{state.file} uses list sources, which pull can't reproduce (it would inline every domain). "
                 "Use 'nextdnsctl plan' instead, or pull with --stdout."
@@ -71,6 +72,8 @@ def _make_plans(state: State, profiles: tuple[str, ...]) -> list[ProfilePlan]:
             if profile not in selected:
                 selected.append(profile)
     planner = state.planner
+    if any(spec.adopt for p in selected for spec in p.lists.values()):
+        planner.applied = adopt_mod.load_state(cfg.state_file)
     with working("Fetching the profile list") as line:
         found = [planner.find_profile(p.key, p.id) for p in selected]
         planner.prefetch([f for f in found if f is not None])
@@ -115,6 +118,8 @@ def apply(state: State, profiles: tuple[str, ...], yes: bool) -> None:
     _show_plans(state, plans)
     pending = [p for p in plans if p.has_changes]
     if not pending:
+        if not state.dry_run:
+            _record_applied(state, plans)
         if state.json:
             emit_json({"profiles": []})
         else:
@@ -125,7 +130,48 @@ def apply(state: State, profiles: tuple[str, ...], yes: bool) -> None:
             emit_json({"profiles": [plan_to_json(p) for p in plans]})
         return
     confirm(pending, yes)
-    run_plans(state, pending, confirmed=not yes)
+    run_plans(state, pending, confirmed=not yes)  # exits unless every change was applied
+    _record_applied(state, plans)
+
+
+def _record_applied(state: State, plans: list[ProfilePlan]) -> None:
+    """After a successful apply: remember what each adopt list got from the file."""
+    updates = {p.profile_id: dict(p.resolved.managed) for p in plans if p.profile_id and p.resolved.managed}
+    if updates:
+        adopt_mod.save_state(config_mod.state_file_for(state.file), updates)
+
+
+@cli.command()
+@click.argument("profiles", nargs=-1)
+@pass_state
+def adopt(state: State, profiles: tuple[str, ...]) -> None:
+    """Write entries added in NextDNS to the lists' adopt files.
+
+    For lists with 'adopt: FILE': entries that are in NextDNS but neither in the
+    profile file nor among what it last applied were added in NextDNS (on the
+    dashboard, say). They are appended to FILE, so the next 'apply' keeps them.
+    """
+    plans = _make_plans(state, profiles)
+    by_file: dict[str, set[str]] = {}
+    for plan in plans:
+        for list_name, domains in plan.resolved.unadopted.items():
+            by_file.setdefault(plan.resolved.adopt[list_name], set()).update(domains)
+    written: dict[str, list[str]] = {}
+    for path, found in sorted(by_file.items()):
+        written[path] = sorted(found) if state.dry_run else adopt_mod.append_domains(path, found)
+    if state.json:
+        emit_json({"adopted": [{"file": path, "domains": domains} for path, domains in written.items()]})
+        return
+    total = sum(len(d) for d in written.values())
+    if not total:
+        info("Nothing to adopt.")
+        return
+    verb = "Would add" if state.dry_run else "Added"
+    for path, domains in written.items():
+        if domains:
+            info(f"{verb} {len(domains)} entr{'y' if len(domains) == 1 else 'ies'} to {path}:")
+            for domain in domains:
+                info(f"  + {domain}")
 
 
 def confirm(plans: list[ProfilePlan], yes: bool) -> None:

@@ -17,9 +17,11 @@ Write strategy (docs/v2-design.md, "Planning the writes"):
 from __future__ import annotations
 
 import copy
+import dataclasses
 import difflib
 import json
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -102,6 +104,9 @@ class Resolved:
     unchecked: list[Path] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     report: dict[str, list[str]] = field(default_factory=dict)  # quick edits: what was skipped and why
+    adopt: dict[str, str] = field(default_factory=dict)  # list -> adopt file (lists with 'adopt:')
+    managed: dict[str, list[str]] = field(default_factory=dict)  # list -> domains the file puts there
+    unadopted: dict[str, list[str]] = field(default_factory=dict)  # list -> added in NextDNS, kept
 
 
 @dataclass
@@ -172,6 +177,8 @@ class Planner:
         self._profiles: Optional[list[dict[str, Any]]] = None
         self._catalogs: dict[str, Optional[set[str]]] = {}
         self._prefetched: dict[str, dict[str, Any]] = {}
+        # What the profile file last applied, per profile id and list (see adopt.py).
+        self.applied: dict[str, dict[str, list[str]]] = {}
 
     # ── profiles ───────────────────────────────────────────────────────────
 
@@ -271,8 +278,8 @@ class Planner:
         api_profile: dict[str, Any],
     ) -> ProfilePlan:
         """Plan against `api_profile`, with a desired state that may depend on it (quick edits)."""
-        resolved = make_resolved(api_profile)
         live = canonicalize(api_profile)
+        resolved = self._keep_unadopted(make_resolved(api_profile), live, profile_id)
         self._check_unchecked(resolved, live)
         self._check_catalog_ids(resolved, live)
         target = apply_overlay(live, resolved.overlay)
@@ -320,13 +327,49 @@ class Planner:
 
             for domain, active, origin in spec.entries:
                 add(domain, active, origin)
-            for source in spec.sources:
+            sources = list(spec.sources)
+            if spec.adopt is not None:
+                resolved.adopt[list_name] = spec.adopt.location
+                if os.path.exists(spec.adopt.location):  # created by the first 'adopt'
+                    sources.append(spec.adopt)
+            for source in sources:
                 for domain, origin in self._read_source(source, resolved.warnings):
                     add(domain, True, origin)
             resolved.overlay[list_name] = [{"id": d, "active": a} for d, (a, _) in entries.items()]
+            if spec.adopt is not None:
+                resolved.managed[list_name] = list(entries)
             for domain, (_, origin) in entries.items():
                 resolved.entry_origins[(list_name, domain)] = origin
         return resolved
+
+    def _keep_unadopted(self, resolved: Resolved, live: dict[str, Any], profile_id: str) -> Resolved:
+        """Keep entries added in NextDNS (not in the file, nor in what it last applied).
+
+        Returns a copy, so planning again from a fresh profile starts from the file's state.
+        """
+        if not resolved.adopt:
+            return resolved
+        applied = self.applied.get(profile_id, {})
+        overlay = dict(resolved.overlay)
+        warnings = list(resolved.warnings)
+        unadopted: dict[str, list[str]] = {}
+        for list_name, adopt_file in resolved.adopt.items():
+            wanted = list(overlay.get(list_name) or [])
+            known = {e["id"] for e in wanted} | set(applied.get(list_name, ()))
+            added = [e for e in live.get(list_name) or [] if e.get("id") not in known]
+            if not added:
+                continue
+            overlay[list_name] = wanted + [{"id": e["id"], "active": e.get("active", True)} for e in added]
+            unadopted[list_name] = [e["id"] for e in added]
+            count = len(added)
+            warnings.append(
+                f"{count} {list_name} entr{'y was' if count == 1 else 'ies were'} added in NextDNS and "
+                f"{'is' if count == 1 else 'are'} kept; 'nextdnsctl adopt' writes "
+                f"{'it' if count == 1 else 'them'} to {adopt_file}"
+            )
+        if not unadopted:
+            return resolved
+        return dataclasses.replace(resolved, overlay=overlay, warnings=warnings, unadopted=unadopted)
 
     def _read_source(self, source: SourceSpec, warnings: list[str]) -> list[tuple[str, Origin]]:
         self.progress(f"Reading {source.location}")

@@ -218,6 +218,32 @@ nextdnsctl -f other.yaml apply Home
 
 If an apply is interrupted, run it again: it only sends what's still missing.
 
+### Keeping edits made on the dashboard
+
+A managed list is complete, so `apply` would remove a domain you blocked on the NextDNS
+dashboard (from your phone, say). Give the list an `adopt` file to keep such edits:
+
+```yaml
+    denylist:
+      sources: [lists/ads.txt]
+      adopt: lists/inbox.txt     # also read as a source
+```
+
+`apply` then records what the file put in each list in `nextdns.state.json`, next to the
+profile file (commit it along with the file). From that record nextdnsctl can tell the two
+cases apart:
+
+- **In NextDNS, but neither in the file nor in the record:** added on the dashboard. `plan`
+  and `apply` keep it, with a warning, and `nextdnsctl adopt` appends it to the adopt file.
+- **In the record, but no longer in the file:** you removed it from the file, so `apply`
+  removes it from NextDNS as usual.
+
+A domain removed on the dashboard but still in the file comes back on the next `apply`.
+
+```bash
+nextdnsctl adopt && nextdnsctl apply --yes    # e.g. in a sync job
+```
+
 ## Global options
 
 | Option | |

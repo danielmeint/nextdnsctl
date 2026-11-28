@@ -114,6 +114,9 @@ class ListSpec:
 
     entries: list[tuple[str, bool, Origin]] = field(default_factory=list)  # (domain, active, origin)
     sources: list[SourceSpec] = field(default_factory=list)
+    # A plain-format file that receives entries added in NextDNS rather than by this file
+    # ('nextdnsctl adopt'); it is also read as one of the list's sources.
+    adopt: Optional[SourceSpec] = None
 
 
 @dataclass
@@ -131,6 +134,11 @@ class ProfileConfig:
 class Config:
     file: str
     profiles: list[ProfileConfig]
+
+    @property
+    def state_file(self) -> str:
+        """What the file last applied, for telling NextDNS-side additions from removals."""
+        return state_file_for(self.file)
 
     def select(self, name_or_id: Optional[str]) -> list[ProfileConfig]:
         if name_or_id is None:
@@ -223,6 +231,10 @@ def parse(text: str, file: str = DEFAULT_FILE) -> Config:
     if not profiles:
         raise ConfigError("'profiles' is empty", file, profiles.line)
     return Config(file, [p.profile(str(key), value, profiles.lines[key]) for key, value in profiles.items()])
+
+
+def state_file_for(path: str) -> str:
+    return os.path.splitext(path)[0] + ".state.json"
 
 
 def parse_duration(value: Any) -> int:
@@ -364,7 +376,7 @@ class _Parser:
         if isinstance(value, list):
             value = _wrap({"domains": value}, line)
         body = self.mapping(value, f"'{name}'", line)
-        self.only_keys(body, {"domains", "sources"}, f"'{name}'")
+        self.only_keys(body, {"domains", "sources", "adopt"}, f"'{name}'")
         spec = ListSpec()
         if "domains" in body:
             items = self.sequence(body["domains"], f"'{name}.domains'", body.lines.get("domains", line))
@@ -388,6 +400,15 @@ class _Parser:
             items = self.sequence(body["sources"], f"'{name}.sources'", body.lines.get("sources", line))
             for item, item_line in zip(items, items.lines):
                 spec.sources.append(self.source(name, item, item_line))
+        if "adopt" in body:
+            adopt_line = body.lines["adopt"]
+            location = body["adopt"]
+            if not isinstance(location, str) or not location or is_url(location):
+                raise self.error(f"'{name}.adopt' must be a file path", adopt_line)
+            path = os.path.normpath(os.path.join(self.base_dir, os.path.expanduser(location)))
+            if any(source.location == path for source in spec.sources):
+                raise self.error(f"'{name}.adopt' is read as a source already; remove it from 'sources'", adopt_line)
+            spec.adopt = SourceSpec(path, "plain", False, self.origin(adopt_line))
         return spec
 
     def source(self, list_name: str, value: Any, line: int) -> SourceSpec:
