@@ -7,7 +7,6 @@ from nextdnsctl.client import Client
 
 from .fake_api import API_KEY, FakeClock, FakeNextDNS
 
-
 # Captured before the isolation fixture below clears the environment; only live tests use it.
 LIVE_API_KEY = os.environ.get("NEXTDNS_API_KEY")
 

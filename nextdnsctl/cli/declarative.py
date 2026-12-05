@@ -17,7 +17,6 @@ from . import EXIT_CHANGES, EXIT_ERROR, EXIT_PARTIAL, ConfirmationRequired, Stat
 from .output import emit_json, info, plan_to_json, render_plan, render_result, result_to_json, warn
 from .status import status, working
 
-
 PROGRESS_BAR_MIN_OPS = 10
 
 

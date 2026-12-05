@@ -39,41 +39,35 @@ class TestCanonical:
 class TestPlan:
     def test_no_changes(self, fake, client):
         fake.add_profile("home", denylist=[{"id": "a.com", "active": True}])
-        cfg = config(
-            """
+        cfg = config("""
             version: 1
             profiles:
               home:
                 denylist: [a.com]
-            """
-        )
+            """)
         plan = Planner(client).plan(cfg.profiles[0])
         assert not plan.has_changes
         assert plan.writes == 0
 
     def test_absent_sections_are_untouched(self, fake, client):
         fake.add_profile("home", security={"nrd": True}, allowlist=[{"id": "keep.com", "active": True}])
-        cfg = config(
-            """
+        cfg = config("""
             version: 1
             profiles:
               home:
                 denylist: [a.com, b.com]
-            """
-        )
+            """)
         plan = Planner(client).plan(cfg.profiles[0])
         assert set(body(plan)) == {"denylist"}
 
     def test_managed_list_is_authoritative(self, fake, client):
         fake.add_profile("home", denylist=[{"id": "old.com", "active": True}, {"id": "a.com", "active": True}])
-        cfg = config(
-            """
+        cfg = config("""
             version: 1
             profiles:
               home:
                 denylist: [a.com, new.com]
-            """
-        )
+            """)
         plan = Planner(client).plan(cfg.profiles[0])
         change = plan.diff.arrays[0]
         assert [e["id"] for e in change.added] == ["new.com"]
@@ -82,8 +76,7 @@ class TestPlan:
 
     def test_one_patch_for_everything(self, fake, client):
         fake.add_profile("home")
-        cfg = config(
-            """
+        cfg = config("""
             version: 1
             profiles:
               home:
@@ -93,8 +86,7 @@ class TestPlan:
                 privacy: {blocklists: [oisd], natives: [apple]}
                 parentalControl: {services: [tiktok], categories: [gambling]}
                 settings: {logs: {enabled: true}}
-            """
-        )
+            """)
         plan = Planner(client).plan(cfg.profiles[0])
         assert plan.writes == 1 and not plan.ops
         assert body(plan)["denylist"] == [{"id": "a.com"}, {"id": "c.com"}]  # A7: active:true omitted
@@ -103,54 +95,46 @@ class TestPlan:
 
     def test_unknown_catalog_id_with_suggestion(self, fake, client):
         fake.add_profile("home")
-        cfg = config(
-            """
+        cfg = config("""
             version: 1
             profiles:
               home:
                 privacy: {blocklists: [oisdd]}
-            """
-        )
+            """)
         with pytest.raises(ConfigError, match="Did you mean 'oisd'"):
             Planner(client).plan(cfg.profiles[0])
 
     def test_unchecked_setting_must_exist_live(self, fake, client):
         fake.add_profile("home")
-        cfg = config(
-            """
+        cfg = config("""
             version: 1
             profiles:
               home:
                 security: {nrdd: true}
-            """
-        )
+            """)
         with pytest.raises(ConfigError, match="unknown setting 'security.nrdd'"):
             Planner(client).plan(cfg.profiles[0])
 
     def test_unchecked_setting_known_to_the_live_profile(self, fake, client):
         profile = fake.add_profile("home")
         profile["security"]["brandNewFeature"] = False
-        cfg = config(
-            """
+        cfg = config("""
             version: 1
             profiles:
               home:
                 security: {brandNewFeature: true}
-            """
-        )
+            """)
         plan = Planner(client).plan(cfg.profiles[0])
         assert body(plan) == {"security": {"brandNewFeature": True}}
 
     def test_service_keeps_live_recreation_flag(self, fake, client):
         fake.add_profile("home", parentalControl={"services": [{"id": "tiktok", "active": True, "recreation": True}]})
-        cfg = config(
-            """
+        cfg = config("""
             version: 1
             profiles:
               home:
                 parentalControl: {services: [tiktok, instagram]}
-            """
-        )
+            """)
         plan = Planner(client).plan(cfg.profiles[0])
         services = body(plan)["parentalControl"]["services"]
         assert services[0] == {"id": "tiktok", "active": True, "recreation": True}
@@ -233,15 +217,13 @@ class TestSources:
 class TestApply:
     def test_apply_converges_in_one_write(self, fake, client):
         profile = fake.add_profile("home", denylist=[{"id": "old.com", "active": True}])
-        cfg = config(
-            """
+        cfg = config("""
             version: 1
             profiles:
               home:
                 denylist: [a.com, {domain: b.com, active: false}]
                 security: {nrd: true}
-            """
-        )
+            """)
         plan, result = plan_and_apply(client, cfg)
         assert result.ok, result.failures
         assert len(fake.writes()) == 1
@@ -271,14 +253,12 @@ class TestApply:
 
     def test_api_error_points_at_the_source_line(self, fake, client, monkeypatch):
         fake.add_profile("home")
-        cfg = config(
-            """
+        cfg = config("""
             version: 1
             profiles:
               home:
                 denylist: [a.com, b.com]
-            """
-        )
+            """)
         planner = Planner(client)
         plan = planner.plan(cfg.profiles[0])
         plan.patches[0].body["denylist"][1]["id"] = "INVALID"  # something only the server rejects
@@ -294,16 +274,14 @@ class TestApply:
                 {"id": "r2", "name": "old.lan", "type": "A", "content": "192.168.1.20"},
             ],
         )
-        cfg = config(
-            """
+        cfg = config("""
             version: 1
             profiles:
               home:
                 rewrites:
                   - {name: nas.lan, content: 192.168.1.10}
                   - {name: nas.lan, content: 192.168.1.11}
-            """
-        )
+            """)
         plan, result = plan_and_apply(client, cfg)
         assert result.ok, result.failures
         assert [op.kind for op in plan.ops] == ["remove", "add"]

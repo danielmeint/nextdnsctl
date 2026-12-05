@@ -39,8 +39,7 @@ def profile_name(live_client):
 
 def test_round_trip(live_client, profile_name, tmp_path):
     (tmp_path / "hosts.txt").write_text("127.0.0.1 localhost\n0.0.0.0 ads.example-live.com\n")
-    text = textwrap.dedent(
-        f"""
+    text = textwrap.dedent(f"""
         version: 1
         profiles:
           {profile_name}:
@@ -55,8 +54,7 @@ def test_round_trip(live_client, profile_name, tmp_path):
             rewrites:
               - {{name: nas.lan, content: 192.168.1.10}}
               - {{name: alias.lan, content: nas.lan}}
-        """
-    )
+        """)
     file = str(tmp_path / "nextdns.yaml")
     planner = Planner(live_client)
     executor = Executor(live_client, planner)

@@ -34,7 +34,7 @@ dev = [
     "pytest-mock>=3.12",
     "requests-mock>=1.11",
     "flake8>=7.0",
-    "black==24.2.0",
+    "black==26.10.1",
     "mypy>=1.0",
     "types-requests>=2.31",
     "types-PyYAML>=6.0",
